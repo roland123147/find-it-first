@@ -1,0 +1,211 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Find It First - lost and found backend (serverless)
+
+Parameters:
+  AllowedEmailDomains:
+    Type: String
+    Description: University email domain(s), comma separated, e.g. university.ac.zw
+  FrontendOrigin:
+    Type: String
+    Default: "http://localhost:5173"
+    Description: Where the website runs (CORS). Change to your Amplify URL after hosting.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 10
+    CodeUri: src/
+    Environment:
+      Variables:
+        ITEMS_TABLE: !Ref ItemsTable
+        CLAIMS_TABLE: !Ref ClaimsTable
+        PHOTOS_BUCKET: !Ref PhotosBucket
+
+Resources:
+  ItemsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: itemId, AttributeType: S }]
+      KeySchema: [{ AttributeName: itemId, KeyType: HASH }]
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+
+  ClaimsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: claimId, AttributeType: S }]
+      KeySchema: [{ AttributeName: claimId, KeyType: HASH }]
+
+  PhotosBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref FrontendOrigin]
+            AllowedMethods: [POST, GET]
+            AllowedHeaders: ["*"]
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: find-it-first-users
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms: [{ Name: verified_email, Priority: 1 }]
+      Policies:
+        PasswordPolicy: { MinimumLength: 8 }
+      LambdaConfig:
+        PreSignUp: !GetAtt PreSignUpFunction.Arn
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+
+  PreSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: preSignUp.handler
+      Environment:
+        Variables:
+          ALLOWED_DOMAINS: !Ref AllowedEmailDomains
+
+  PreSignUpPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreSignUpFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref FrontendOrigin]
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, OPTIONS]
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      Auth:
+        Authorizers:
+          Jwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+
+  ListItemsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: listItems.handler
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ItemsTable }
+        - S3ReadPolicy: { BucketName: !Ref PhotosBucket }
+      Events:
+        Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Path: /items, Method: GET } }
+
+  GetItemFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: getItem.handler
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ItemsTable }
+        - S3ReadPolicy: { BucketName: !Ref PhotosBucket }
+      Events:
+        Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Path: "/items/{id}", Method: GET } }
+
+  GetUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: getUploadUrl.handler
+      Policies:
+        - S3WritePolicy: { BucketName: !Ref PhotosBucket }
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: /uploads, Method: POST, Auth: { Authorizer: Jwt } }
+
+  CreateItemFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: createItem.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ItemsTable }
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: /items, Method: POST, Auth: { Authorizer: Jwt } }
+
+  CreateClaimFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: createClaim.handler
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ItemsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ClaimsTable }
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: "/items/{id}/claims", Method: POST, Auth: { Authorizer: Jwt } }
+
+  MyActivityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: myActivity.handler
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ItemsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ClaimsTable }
+        - S3ReadPolicy: { BucketName: !Ref PhotosBucket }
+      Events:
+        Get:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: /me, Method: GET, Auth: { Authorizer: Jwt } }
+
+  DecideClaimFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: decideClaim.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ItemsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ClaimsTable }
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: "/claims/{claimId}/decision", Method: POST, Auth: { Authorizer: Jwt } }
+
+  MarkReturnedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: markReturned.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ItemsTable }
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: "/items/{id}/returned", Method: POST, Auth: { Authorizer: Jwt } }
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  PhotosBucket:
+    Value: !Ref PhotosBucket
