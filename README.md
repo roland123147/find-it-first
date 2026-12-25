@@ -38,14 +38,15 @@ See the [backend setup](find-it-first-backend/README.md) and [frontend setup](fi
 
 ## Backend testing
 
-The API routes and authentication settings have been checked against the SAM template. Live end-to-end results have not yet been recorded.
+The API routes and authentication settings were checked against the SAM template. On 25 December 2026, three live API tests were run from AWS CloudShell in eu-north-1. All three passed. The signed-in workflow still needs testing.
 
 Use a test account and a fictional item such as a blue backpack at the library. Do not use real student information.
 
 | Test | Expected result | Actual result |
 | --- | --- | --- |
-| Browse found items | HTTP 200 and a JSON list | Pending |
-| Access personal activity without signing in | HTTP 401 | Pending |
+| Browse found items | HTTP 200 and a JSON list | Pass: HTTP 200, one existing item returned |
+| Access personal activity without signing in | HTTP 401 | Pass: HTTP 401, Unauthorized |
+| Retrieve a nonexistent item | HTTP 404 | Pass: HTTP 404 |
 | Report a fictional item while signed in | Item created | Pending |
 | Retrieve the reported item | Matching item details | Pending |
 | Submit a claim from a second test account | Claim created | Pending |
@@ -56,6 +57,7 @@ To check the public endpoint, replace API_URL with the ApiUrl stack output:
 ```bash
 curl -i "API_URL/items?type=FOUND"
 curl -i "API_URL/me"
+curl -i "API_URL/items/test-nonexistent-123"
 ```
 
 ## Current limitation
